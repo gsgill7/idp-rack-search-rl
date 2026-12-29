@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rack run replay</title>
+<style>
+  :root {
+    --page: #111214; --panel: #1a1b1e; --line: #2c2e33; --text: #ece9e1; --muted: #9a978f;
+    --accent: #f2c230; --table: #232428; --tape: #f4f2ec;
+    --red: #e2504c; --yellow: #f2c230; --green: #43b071; --blue: #4391e6;
+    --rackA: #8a80e8; --rackB: #f0843e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 18px 22px 6px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; letter-spacing: .1px; }
+  header p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 70ch; }
+  .controls { position: sticky; top: 0; z-index: 5; background: var(--page);
+              display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center;
+              padding: 12px 22px; border-bottom: 1px solid var(--line); }
+  .group { display: flex; align-items: center; gap: 6px; }
+  .group > span { color: var(--muted); font-size: 12.5px; margin-right: 2px; }
+  button, select { font: inherit; color: var(--text); background: var(--panel);
+                   border: 1px solid var(--line); border-radius: 7px; padding: 5px 11px; cursor: pointer; }
+  button:hover, select:hover { border-color: #4a4d55; }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] { background: var(--accent); color: #1a1500; border-color: var(--accent); font-weight: 600; }
+  #play { min-width: 74px; font-weight: 600; }
+  .scrub { flex: 1 1 260px; display: flex; align-items: center; gap: 10px; }
+  .scrub input { flex: 1; accent-color: var(--accent); }
+  #clock { font-variant-numeric: tabular-nums; min-width: 108px; text-align: right; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: 14px; padding: 16px 22px 28px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 12px 8px; min-width: 0; }
+  .panel h2 { font-size: 14.5px; font-weight: 600; margin: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; min-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stats { display: flex; align-items: baseline; gap: 12px; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+  .score { font-size: 30px; font-weight: 650; line-height: 1; }
+  .stats small { color: var(--muted); font-size: 12.5px; }
+  .badge { margin-left: auto; font-size: 11.5px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.home { color: #0f2a19; background: var(--green); border-color: var(--green); font-weight: 600; }
+  .badge.late { color: #2a0f0e; background: var(--red); border-color: var(--red); font-weight: 600; }
+  svg { display: block; width: 100%; height: auto; }
+  .legend { padding: 0 22px 26px; color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  #empty { padding: 40px 22px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Rack run replay</h1>
+  <p>Each panel replays one strategy on the same block layout and the same clock. Timings come from the real robot's competition video.</p>
+</header>
+<div class="controls" id="controls" hidden>
+  <div class="group"><button id="play" type="button">Play</button></div>
+  <div class="group"><span>Speed</span><span id="speeds" class="group"></span></div>
+  <div class="group"><span>Time limit</span><span id="limits" class="group"></span></div>
+  <div class="group"><span>Layout</span><select id="layout" aria-label="Block layout"></select></div>
+  <div class="scrub"><input id="scrub" type="range" min="0" max="300" step="0.5" value="0" aria-label="Time in run"><span id="clock">0.0 / 300 s</span></div>
+</div>
+<main id="panels"></main>
+<div class="legend" id="legend" hidden>
+  <span><i style="background:var(--tape)"></i>Robot</span>
+  <span><i style="background:var(--accent);opacity:.6"></i>Route driven so far</span>
+  <span><i style="background:transparent;border:1.5px dashed #8b8e96"></i>Rack not checked yet</span>
+  <span><i style="background:transparent;border:1.5px solid #5d6068"></i>Checked</span>
+  <span><i style="background:var(--blue)"></i>Block, coloured by its drop-off bay (faint until the robot finds it)</span>
+  <span>Numbers on the bays count blocks delivered in time</span>
+</div>
+<div id="empty" hidden>No runs are loaded. Run <code>python visualise.py</code> to build this page with your runs in it.</div>
+
+<script>
+const DATA = /*__TRACES__*/ null;
+
+const NAMES = {
+  fixed_order: "Fixed order (the real robot)",
+  nearest_first: "Nearest first",
+  nearest_first_counting: "Nearest first, counting",
+  learned: "Learned (PPO)",
+  cheat: "Knows the layout (ceiling)"
+};
+const COLOURS = { Red: "var(--red)", Yellow: "var(--yellow)", Green: "var(--green)", Blue: "var(--blue)" };
+const SPEEDS = [5, 20, 60];
+const NS = "http://www.w3.org/2000/svg";
+
+const XA = 40, XUA = 105, XC = 150, XUB = 195, XB = 260;
+const NODES = {
+  BoxInside: [XC, 398], BoxEntrance: [XC, 368], BoxJunction: [XC, 340],
+  BlueJunction: [XA, 340], GreenJunction: [95, 340], YellowJunction: [205, 340], RedJunction: [XB, 340],
+  Blue: [XA, 384], Green: [95, 384], Yellow: [205, 384], Red: [XB, 384],
+  LeftCross: [XA, 66], BackLeftTurn: [XA, 40], LowerRamp: [XC, 40], BackRightTurn: [XB, 40], RightCross: [XB, 66],
+  UpperRamp: [XC, 276], UpperLeftTurn: [XUA, 276], UpperRightTurn: [XUB, 276]
+};
+for (let i = 1; i <= 6; i++) {
+  NODES["LowerRackA" + i] = [XA, 96 + (i - 1) * 30];
+  NODES["UpperRackA" + i] = [XUA, 246 - (i - 1) * 30];
+  NODES["LowerRackB" + i] = [XB, 246 - (i - 1) * 30];
+  NODES["UpperRackB" + i] = [XUB, 96 + (i - 1) * 30];
+}
+const EDGES = [
+  ["BoxInside","BoxEntrance"],["BoxEntrance","BoxJunction"],["BlueJunction","GreenJunction"],["GreenJunction","BoxJunction"],
+  ["BoxJunction","YellowJunction"],["YellowJunction","RedJunction"],["BlueJunction","Blue"],["GreenJunction","Green"],
+  ["YellowJunction","Yellow"],["RedJunction","Red"],["BlueJunction","LowerRackA6"],["RedJunction","LowerRackB1"],
+  ["LowerRackA1","LeftCross"],["LeftCross","BackLeftTurn"],["BackLeftTurn","LowerRamp"],["LowerRamp","BackRightTurn"],
+  ["BackRightTurn","RightCross"],["RightCross","LowerRackB6"],["UpperRamp","UpperLeftTurn"],["UpperRamp","UpperRightTurn"],
+  ["UpperLeftTurn","UpperRackA1"],["UpperRightTurn","UpperRackB6"]
+];
+for (let i = 1; i < 6; i++) {
+  EDGES.push(["LowerRackA" + i, "LowerRackA" + (i + 1)], ["UpperRackA" + i, "UpperRackA" + (i + 1)],
+             ["LowerRackB" + i, "LowerRackB" + (i + 1)], ["UpperRackB" + i, "UpperRackB" + (i + 1)]);
+}
+const RACKS = Object.keys(NODES).filter(n => n.includes("Rack"));
+const slotX = rack => rack.startsWith("LowerRackA") ? 65 : rack.startsWith("UpperRackA") ? 81
+                    : rack.startsWith("UpperRackB") ? 219 : 235;
+const faceRack = rack => (rack.startsWith("LowerRackA") || rack.startsWith("UpperRackB")) ? 0 : 180;
+
+function el(tag, attrs, parent) {
+  const node = document.createElementNS(NS, tag);
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function buildMap(svg) {
+  el("rect", { x: 6, y: 14, width: 288, height: 410, rx: 10, fill: "var(--table)" }, svg);
+  el("rect", { x: 141, y: 40, width: 18, height: 236, fill: "#34363c" }, svg);
+  el("rect", { x: 55, y: 80, width: 36, height: 182, rx: 4, fill: "var(--rackA)", "fill-opacity": .26, stroke: "var(--rackA)", "stroke-opacity": .7 }, svg);
+  el("rect", { x: 209, y: 80, width: 36, height: 182, rx: 4, fill: "var(--rackB)", "fill-opacity": .26, stroke: "var(--rackB)", "stroke-opacity": .7 }, svg);
+  for (const [a, b] of EDGES) {
+    el("line", { x1: NODES[a][0], y1: NODES[a][1], x2: NODES[b][0], y2: NODES[b][1],
+                 stroke: "var(--tape)", "stroke-width": 3, "stroke-linecap": "round", "stroke-opacity": .9 }, svg);
+  }
+  el("line", { x1: XC, y1: 40, x2: XC, y2: 276, stroke: "var(--tape)", "stroke-width": 3, "stroke-opacity": .9 }, svg);
+  for (const rack of RACKS) {
+    const [x, y] = NODES[rack], sx = slotX(rack);
+    el("line", { x1: x, y1: y, x2: sx + (sx > x ? -7 : 7), y2: y, stroke: "var(--tape)", "stroke-width": 1.6, "stroke-opacity": .55 }, svg);
+  }
+  el("rect", { x: 134, y: 384, width: 32, height: 28, rx: 3, fill: "none", stroke: "var(--tape)", "stroke-width": 2 }, svg);
+  const text = (x, y, s, anchor) => { const t = el("text", { x, y, fill: "#9a978f", "font-size": 9.5, "text-anchor": anchor || "middle" }, svg); t.textContent = s; };
+  text(73, 74, "Rack A"); text(227, 74, "Rack B"); text(150, 30, "ramp top"); text(150, 290, "upper level"); text(150, 422, "start");
+}
+
+function makePanel(strategy) {
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  panel.innerHTML = `<h2>${NAMES[strategy] || strategy}</h2><div class="sub"></div>
+    <div class="stats"><span class="score">0</span><small class="blocks">0 blocks</small><span class="badge">running</span></div>`;
+  const svg = el("svg", { viewBox: "0 0 300 430", role: "img", "aria-label": "Table map for " + (NAMES[strategy] || strategy) });
+  panel.appendChild(svg);
+  buildMap(svg);
+  const trail = el("g", { fill: "none", stroke: "var(--accent)", "stroke-width": 4.5, "stroke-linecap": "round", "stroke-linejoin": "round" }, svg);
+  const active = el("polyline", { fill: "none", stroke: "var(--accent)", "stroke-width": 4.5, "stroke-opacity": .85, "stroke-linecap": "round", "stroke-linejoin": "round" }, svg);
+  const bays = {};
+  for (const bay of ["Blue", "Green", "Yellow", "Red"]) {
+    const [x, y] = NODES[bay];
+    el("rect", { x: x - 12, y: y + 2, width: 24, height: 22, rx: 3, fill: COLOURS[bay], "fill-opacity": .9 }, svg);
+    bays[bay] = el("text", { x, y: y + 17.5, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: "#14151a" }, svg);
+  }
+  const slots = {};
+  for (const rack of RACKS) {
+    slots[rack] = el("rect", { x: slotX(rack) - 6, y: NODES[rack][1] - 6, width: 12, height: 12, rx: 2 }, svg);
+  }
+  const robot = el("g", {}, svg);
+  el("rect", { x: -9, y: -8, width: 16, height: 16, rx: 3, fill: "var(--tape)", stroke: "#14151a", "stroke-width": 1.2 }, robot);
+  el("rect", { x: 6, y: -6, width: 5, height: 2.4, fill: "#14151a" }, robot);
+  el("rect", { x: 6, y: 3.6, width: 5, height: 2.4, fill: "#14151a" }, robot);
+  const cargo = el("rect", { x: 5, y: -4.5, width: 9, height: 9, rx: 1.5, stroke: "#14151a", "stroke-width": 1, visibility: "hidden" }, robot);
+  return { strategy, panel, svg, trail, active, bays, slots, robot, cargo, run: null, drawn: -1,
+           sub: panel.querySelector(".sub"), score: panel.querySelector(".score"),
+           blocks: panel.querySelector(".blocks"), badge: panel.querySelector(".badge") };
+}
+
+function pointOn(path, f) {
+  const pts = path.map(n => NODES[n]);
+  const lens = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1]); lens.push(d); total += d; }
+  let want = f * total, done = [pts[0]];
+  for (let i = 0; i < lens.length; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+    if (want <= lens[i] || i === lens.length - 1) {
+      const k = lens[i] ? Math.min(want / lens[i], 1) : 1;
+      const p = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k];
+      done.push(p);
+      return { p, angle, done };
+    }
+    want -= lens[i];
+    done.push(b);
+  }
+  return { p: pts[0], angle: -90, done };
+}
+
+function stateAt(run, layout, tRaw) {
+  const limit = run.time_limit, t = Math.min(tRaw, limit);
+  const s = { pos: NODES.BoxInside, angle: -90, carrying: null, score: 0, delivered: 0, status: "Waiting at the start",
+              checked: {}, taken: {}, tally: { Red: 0, Yellow: 0, Green: 0, Blue: 0 }, drives: 0, partial: null,
+              home: false, finished: false };
+  let lastDrop = null;
+  for (const e of run.events) {
+    if (e.t0 > t) break;
+    const over = e.t1 <= t;
+    if (e.type === "drive") {
+      const at = pointOn(e.path, over ? 1 : (t - e.t0) / (e.t1 - e.t0));
+      s.pos = at.p; s.angle = at.angle;
+      if (over) s.drives++; else s.partial = at.done;
+      const dest = e.path[e.path.length - 1];
+      s.status = over ? s.status : (dest === "BoxInside" ? "Driving home" : "Driving");
+    } else if (e.type === "lift") {
+      s.angle = faceRack(e.node);
+      if (!over) s.status = e.up ? "Raising the lift" : "Lowering the lift";
+    } else if (e.type === "empty") {
+      s.angle = faceRack(e.rack);
+      if (over) s.checked[e.rack] = true; else s.status = "Checking the rack";
+    } else if (e.type === "pickup") {
+      s.angle = faceRack(e.rack);
+      s.checked[e.rack] = true;
+      if (over) { s.taken[e.rack] = true; s.carrying = e.bay; } else s.status = "Picking up a block";
+    } else if (e.type === "drop") {
+      s.angle = 90;
+      if (over) {
+        s.carrying = null;
+        if (e.counted) { s.tally[e.bay]++; s.delivered++; s.score += 15; }
+      } else s.status = "Dropping off";
+      lastDrop = e;
+    } else if (e.type === "home") {
+      s.home = e.in_time; s.finished = true;
+      if (e.bonus) s.score += 15;
+      s.status = e.in_time ? "Home" : "Home, but after time";
+    }
+  }
+  if (tRaw >= limit && !s.finished) { s.status = "Time up"; s.finished = true; }
+  return s;
+}
+
+const ui = { layout: 0, limit: 300, speed: 20, t: 0, playing: false, last: 0, panels: [] };
+
+function pick(strategy) {
+  return DATA.runs.find(r => r.strategy === strategy && r.layout === ui.layout && r.time_limit === ui.limit);
+}
+
+function setRuns() {
+  for (const p of ui.panels) { p.run = pick(p.strategy); p.drawn = -1; }
+  const scrub = document.getElementById("scrub");
+  scrub.max = ui.limit;
+  ui.t = Math.min(ui.t, ui.limit);
+  draw();
+}
+
+function draw() {
+  const layout = DATA.layouts[ui.layout];
+  for (const p of ui.panels) {
+    if (!p.run) continue;
+    const s = stateAt(p.run, layout, ui.t);
+    p.robot.setAttribute("transform", `translate(${s.pos[0].toFixed(1)},${s.pos[1].toFixed(1)}) rotate(${s.angle.toFixed(0)})`);
+    if (s.carrying) { p.cargo.setAttribute("visibility", "visible"); p.cargo.setAttribute("fill", COLOURS[s.carrying]); }
+    else p.cargo.setAttribute("visibility", "hidden");
+    for (const rack of RACKS) {
+      const slot = p.slots[rack], block = layout[rack];
+      const hasBlock = block && !s.taken[rack];
+      slot.setAttribute("fill", hasBlock ? COLOURS[block] : "none");
+      slot.setAttribute("fill-opacity", hasBlock ? (s.checked[rack] ? 1 : .5) : 0);
+      slot.setAttribute("stroke", s.checked[rack] ? "#5d6068" : "#8b8e96");
+      slot.setAttribute("stroke-dasharray", s.checked[rack] ? "none" : "2.5 2");
+      slot.setAttribute("stroke-width", 1.3);
+    }
+    for (const bay in p.bays) p.bays[bay].textContent = s.tally[bay] || "";
+    if (p.drawn !== s.drives) {
+      while (p.trail.firstChild) p.trail.removeChild(p.trail.firstChild);
+      let n = 0;
+      for (const e of p.run.events) {
+        if (e.type !== "drive") continue;
+        if (n++ >= s.drives) break;
+        el("polyline", { points: e.path.map(k => NODES[k].join(",")).join(" "), "stroke-opacity": .3 }, p.trail);
+      }
+      p.drawn = s.drives;
+    }
+    p.active.setAttribute("points", s.partial ? s.partial.map(q => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ") : "");
+    p.sub.textContent = s.status;
+    p.score.textContent = s.score;
+    p.blocks.textContent = s.delivered + (s.delivered === 1 ? " block" : " blocks");
+    p.badge.className = "badge" + (s.home ? " home" : (s.finished && s.status !== "Home" ? " late" : ""));
+    p.badge.textContent = s.home ? "home in time" : (s.finished ? "not home" : "running");
+  }
+  document.getElementById("scrub").value = ui.t;
+  document.getElementById("clock").textContent = ui.t.toFixed(1) + " / " + ui.limit + " s";
+}
+
+function frame(now) {
+  if (!ui.playing) return;
+  ui.t += (now - ui.last) / 1000 * ui.speed;
+  ui.last = now;
+  if (ui.t >= ui.limit) { ui.t = ui.limit; setPlaying(false); }
+  draw();
+  if (ui.playing) requestAnimationFrame(frame);
+}
+
+function setPlaying(on) {
+  ui.playing = on;
+  document.getElementById("play").textContent = on ? "Pause" : (ui.t >= ui.limit ? "Replay" : "Play");
+  if (on) { if (ui.t >= ui.limit) ui.t = 0; ui.last = performance.now(); requestAnimationFrame(frame); }
+}
+
+function choices(holder, values, current, label, onPick) {
+  holder.innerHTML = "";
+  for (const v of values) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label(v); b.setAttribute("aria-pressed", v === current);
+    b.onclick = () => { for (const o of holder.children) o.setAttribute("aria-pressed", o === b); onPick(v); };
+    holder.appendChild(b);
+  }
+}
+
+function start() {
+  if (!DATA || !DATA.runs || !DATA.runs.length) { document.getElementById("empty").hidden = false; return; }
+  document.getElementById("controls").hidden = false;
+  document.getElementById("legend").hidden = false;
+  ui.limit = DATA.time_limits[0];
+  const holder = document.getElementById("panels");
+  for (const strategy of DATA.strategies) { const p = makePanel(strategy); ui.panels.push(p); holder.appendChild(p.panel); }
+  choices(document.getElementById("speeds"), SPEEDS, ui.speed, v => v + "×", v => { ui.speed = v; });
+  choices(document.getElementById("limits"), DATA.time_limits, ui.limit, v => v + " s", v => { ui.limit = v; ui.t = 0; setPlaying(false); setRuns(); });
+  const select = document.getElementById("layout");
+  DATA.layouts.forEach((_, i) => { const o = document.createElement("option"); o.value = i; o.textContent = "Layout " + (i + 1); select.appendChild(o); });
+  select.onchange = () => { ui.layout = +select.value; ui.t = 0; setPlaying(false); setRuns(); };
+  document.getElementById("play").onclick = () => setPlaying(!ui.playing);
+  document.getElementById("scrub").oninput = e => { ui.t = +e.target.value; if (ui.playing) setPlaying(false); else document.getElementById("play").textContent = "Play"; draw(); };
+  document.addEventListener("keydown", e => {
+    if (e.code === "Space" && !["BUTTON", "SELECT", "INPUT"].includes(document.activeElement.tagName)) { e.preventDefault(); setPlaying(!ui.playing); }
+  });
+  window.__seek = (t, limit, layout) => {
+    if (limit) { ui.limit = limit; for (const o of document.getElementById("limits").children) o.setAttribute("aria-pressed", o.textContent === limit + " s"); }
+    if (layout !== undefined) { ui.layout = layout; select.value = layout; }
+    ui.t = t; setRuns();
+    return ui.panels.map(p => [p.strategy, +p.score.textContent, p.run.score]);
+  };
+  setRuns();
+}
+start();
+</script>
+</body>
+</html>

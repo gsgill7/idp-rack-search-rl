@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.idea/
+
+# Markers Windows adds to downloaded files
+*:Zone.Identifier
