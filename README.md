@@ -1,10 +1,11 @@
+
 # Learning a rack-search strategy for a warehouse robot
 
 Our Cambridge IDP robot had to find blocks hidden in racks and deliver them against the clock. In the competition it checked the racks in a fixed order. Here a policy trained with reinforcement learning (PPO) chooses which rack to check next, in a simulator built from [the robot's own navigation code](https://github.com/gsgill7/IDP).
 
 **Result:** the learned policy scores about a third more than the fixed order (85.2 against 63.8 points on average). It matches the best rule I could write by hand (85.0) without being given it, and is slightly ahead of it at the real robot's five-minute limit.
 
-<!-- TODO: drag the screen recording here (edit this file on github.com) -->
+https://github.com/user-attachments/assets/65e812da-80e7-449b-9ad4-710b5fb4506d
 
 ![Average score against time limit](score_vs_time_limit.png)
 
